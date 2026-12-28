@@ -728,4 +728,77 @@ async fn main() {
         }
         next_frame().await;
     }
+    async fn pi_mode() {
+    let mut d: u32 = 3;
+    let wall = 80.0_f32;
+    let w1 = 40.0_f64;
+    let mut x1 = 0.0_f64; let mut v1 = 0.0_f64;
+    let mut x2 = 0.0_f64; let mut v2 = 0.0_f64;
+    let mut m2 = 1.0_f64; let mut w2 = 60.0_f64;
+    let mut count: u64 = 0;
+    let mut reset = true;
+
+    loop {
+        if is_key_pressed(KeyCode::Escape) { return; }
+        if is_key_pressed(KeyCode::Up) { d = (d + 1).min(6); reset = true; }
+        if is_key_pressed(KeyCode::Down) { d = (d.max(2)) - 1; reset = true; }
+        if is_key_pressed(KeyCode::Space) { reset = true; }
+        if reset {
+            reset = false;
+            m2 = 100f64.powi(d as i32 - 1);
+            w2 = 40.0 + 12.0 * d as f64;
+            x1 = 120.0; v1 = 0.0;
+            x2 = 400.0; v2 = -120.0;
+            count = 0;
+        }
+
+        // exact event-driven simulation
+        let mut remaining = get_frame_time().min(0.05) as f64;
+        let mut events = 0;
+        while events < 300000 {
+            let t_wall = if v1 < 0.0 { (-x1 / v1).max(0.0) } else { f64::MAX };
+            let closing = v1 - v2;
+            let gap = x2 - (x1 + w1);
+            let t_blk = if closing > 0.0 { (gap / closing).max(0.0) } else { f64::MAX };
+            let t = t_wall.min(t_blk);
+            if t > remaining {
+                x1 += v1 * remaining; x2 += v2 * remaining;
+                break;
+            }
+            x1 += v1 * t; x2 += v2 * t;
+            remaining -= t;
+            if t_wall <= t_blk {
+                v1 = -v1;
+                x1 = x1.max(0.0);
+            } else {
+                let n1 = ((1.0 - m2) * v1 + 2.0 * m2 * v2) / (1.0 + m2);
+                let n2 = ((m2 - 1.0) * v2 + 2.0 * v1) / (1.0 + m2);
+                v1 = n1; v2 = n2;
+            }
+            count += 1;
+            events += 1;
+        }
+        let done = v1 >= 0.0 && v2 >= v1;
+
+        clear_background(Color::from_rgba(18, 20, 28, 255));
+        let gy = screen_height() * 0.7;
+        draw_line(0.0, gy, screen_width(), gy, 3.0, GRAY);
+        draw_rectangle(wall - 20.0, gy - 220.0, 20.0, 220.0, LIGHTGRAY);
+        draw_rectangle(wall + x1 as f32, gy - w1 as f32, w1 as f32, w1 as f32, SKYBLUE);
+        draw_rectangle(wall + x2 as f32, gy - w2 as f32, w2 as f32, w2 as f32, ORANGE);
+        draw_text("1 kg", wall + x1 as f32, gy + 22.0, 20.0, WHITE);
+        draw_text(&format!("{} kg", m2 as u64), wall + x2 as f32, gy + 22.0, 20.0, WHITE);
+
+        let s = count.to_string();
+        let pi_txt = if s.len() > 1 { format!("{}.{}", &s[..1], &s[1..]) } else { s.clone() };
+        draw_text("PI BILLIARDS", 20.0, 40.0, 36.0, WHITE);
+        draw_text(&format!("Collisions: {}", count), 20.0, 90.0, 48.0, YELLOW);
+        draw_text(&format!("Read as digits: {}", pi_txt), 20.0, 135.0, 32.0, GREEN);
+        draw_text(&format!("Big mass = 100^{} = {}   digits: {}", d - 1, m2 as u64, d), 20.0, 175.0, 24.0, WHITE);
+        if done { draw_text("Done! No more collisions.", 20.0, 210.0, 28.0, ORANGE); }
+        draw_text("Up/Down: digits | Space: restart | Esc: back", 20.0, screen_height() - 20.0, 22.0, GRAY);
+        next_frame().await;
+    }
+}
+
 }
