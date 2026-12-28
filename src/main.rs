@@ -27,6 +27,16 @@ fn hsl_to_rgb(h: f32, s: f32, l: f32) -> Color {
     Color::new(r + m, g + m, b + m, 1.0)
 }
 
+struct Particle { p: Vec2, v: Vec2, life: f32, col: Color }
+
+fn burst(parts: &mut Vec<Particle>, p: Vec2, n: usize, speed: f32, col: Color) {
+    for _ in 0..n {
+        let a = rnd(0.0, 2.0 * PI);
+        let s = rnd(0.2, 1.0) * speed;
+        parts.push(Particle { p, v: vec2(a.cos() * s, a.sin() * s), life: rnd(0.4, 1.0), col });
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Shape { Circle(f32), Box(f32, f32) }
 
@@ -200,6 +210,21 @@ impl World {
             if l.b > i { l.b -= 1; }
         }
         self.grab = None;
+    }
+
+    fn spawn_random(&mut self, p: Vec2, v: Vec2) {
+        let s = rnd(8.0, 22.0);
+        let col = hsl_to_rgb(rnd(0.0, 1.0), 0.7, 0.55);
+        let mut b = if rnd(0.0, 1.0) < 0.5 {
+            Body::new(p, Shape::Circle(s), 0.001, false, col)
+        } else {
+            Body::new(p, Shape::Box(s, s * rnd(0.6, 1.4)), 0.001, false, col)
+        };
+        b.vel = v;
+        b.omega = rnd(-5.0, 5.0);
+        b.e = 0.5;
+        self.add(b);
+        while self.bodies.len() > 260 { self.remove(4); }
     }
 
     fn link(&mut self, kind: Kind, a: usize, b: usize, pa: Vec2, pb: Vec2) {
@@ -379,6 +404,19 @@ impl World {
         }
     }
 
+    fn tower(&mut self, x: f32, y: f32) {
+        let s = 14.0;
+        for row in 0..14 {
+            for col in 0..2 {
+                let px = x + (col as f32 - 0.5) * (s * 2.05);
+                let py = y - row as f32 * (s * 2.02) - s;
+                let mut b = Body::new(vec2(px, py), Shape::Box(s, s), 0.001, false, hsl_to_rgb(row as f32 / 14.0, 0.75, 0.55));
+                b.mu = 0.6; b.e = 0.1;
+                self.add(b);
+            }
+        }
+    }
+
     fn chain(&mut self, x: f32, y: f32) {
         let mut prev = self.anchor(vec2(x, y));
         for i in 1..=14 {
@@ -420,7 +458,7 @@ impl World {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Tool { Drag, Circle, Box, Spring, Rod, Plank, Blast }
+enum Tool { Drag, Circle, Box, Spring, Rod, Plank, Blast, Delete }
 
 fn draw_world(w: &World, vectors: bool) {
     for b in w.bodies.iter() {
@@ -496,17 +534,21 @@ async fn main() {
     let mut first: Option<(usize, Vec2)> = None;
     let mut acc = 0.0_f32;
     let mut gmode = 0;
+    let mut parts: Vec<Particle> = vec![];
+    let mut fountain = false;
+    let mut fountain_t = 0.0_f32;
 
     loop {
         let (mx, my) = mouse_position();
         let m = vec2(mx, my);
         w.mouse = m;
+        let dt = get_frame_time().min(0.05);
 
         // keys
         let keys = [
             (KeyCode::Key1, Tool::Drag), (KeyCode::Key2, Tool::Circle), (KeyCode::Key3, Tool::Box),
             (KeyCode::Key4, Tool::Spring), (KeyCode::Key5, Tool::Rod), (KeyCode::Key6, Tool::Plank),
-            (KeyCode::Key7, Tool::Blast),
+            (KeyCode::Key7, Tool::Blast), (KeyCode::Key8, Tool::Delete),
         ];
         for (k, t) in keys { if is_key_pressed(k) { tool = t; first = None; } }
         if is_key_pressed(KeyCode::Space) { paused = !paused; }
@@ -521,16 +563,54 @@ async fn main() {
             w.gravity = match gmode { 0 => vec2(0.0, 900.0), 1 => vec2(0.0, -900.0), 2 => vec2(0.0, 0.0), _ => vec2(0.0, 90.0) };
         }
         if is_key_pressed(KeyCode::P) { w.pyramid(w.w * 0.5, w.h - 30.0); }
+        if is_key_pressed(KeyCode::U) { w.tower(w.w * 0.5, w.h - 30.0); }
         if is_key_pressed(KeyCode::H) { w.chain(w.w * 0.3, 120.0); }
         if is_key_pressed(KeyCode::N) { w.cradle(w.w * 0.5, 100.0); }
         if is_key_pressed(KeyCode::D) { w.double_pendulum(w.w * 0.5, 200.0); }
+        if is_key_pressed(KeyCode::F) { fountain = !fountain; }
+        if is_key_pressed(KeyCode::R) {
+            for _ in 0..25 {
+                let p = vec2(rnd(40.0, w.w - 40.0), rnd(30.0, 120.0));
+                w.spawn_random(p, vec2(rnd(-100.0, 100.0), rnd(0.0, 200.0)));
+            }
+        }
+        if is_key_pressed(KeyCode::Backspace) || is_key_pressed(KeyCode::Delete) {
+            if let Some(i) = w.pick(m) { w.remove(i); first = None; }
+        }
         let wheel = mouse_wheel().1;
         if wheel != 0.0 { size = (size * (1.0 + wheel.signum() * 0.1)).clamp(6.0, 120.0); }
 
-        // mouse
-        if is_mouse_button_pressed(MouseButton::Right) {
-            if let Some(i) = w.pick(m) { w.remove(i); first = None; }
+        // magnet (hold M) / repel (hold K)
+        let pull = if is_key_down(KeyCode::M) { 1.0 } else if is_key_down(KeyCode::K) { -1.0 } else { 0.0 };
+        if pull != 0.0 && !paused {
+            for b in w.bodies.iter_mut().filter(|b| b.inv_mass > 0.0) {
+                let d = m - b.pos;
+                let dist = d.length().max(20.0);
+                b.vel += d / dist * 1800.0 * pull * dt;
+            }
         }
+
+        // fountain
+        if fountain && !paused {
+            fountain_t += dt;
+            while fountain_t > 0.06 {
+                fountain_t -= 0.06;
+                w.spawn_random(m, vec2(rnd(-150.0, 150.0), rnd(-700.0, -450.0)));
+            }
+        }
+
+        // cannon (right-click)
+        if is_mouse_button_pressed(MouseButton::Right) {
+            let muzzle = vec2(30.0, w.h - 30.0);
+            let dir = (m - muzzle).normalize_or_zero();
+            let mut b = Body::new(muzzle, Shape::Circle(14.0), 0.006, false, ORANGE);
+            b.vel = dir * 1400.0;
+            b.e = 0.4;
+            w.add(b);
+            burst(&mut parts, muzzle + dir * 20.0, 25, 300.0, ORANGE);
+        }
+
+        // left mouse
         if is_mouse_button_pressed(MouseButton::Left) {
             match tool {
                 Tool::Drag => {
@@ -553,7 +633,19 @@ async fn main() {
                     b.angle = spawn_angle;
                     w.add(b);
                 }
-                Tool::Blast => w.blast(m),
+                Tool::Blast => {
+                    w.blast(m);
+                    burst(&mut parts, m, 60, 600.0, Color::new(1.0, 0.6, 0.2, 1.0));
+                }
+                Tool::Delete => {
+                    if let Some(i) = w.pick(m) {
+                        let c = w.bodies[i].color;
+                        let p = w.bodies[i].pos;
+                        w.remove(i);
+                        burst(&mut parts, p, 15, 250.0, c);
+                        first = None;
+                    }
+                }
                 Tool::Spring | Tool::Rod => {
                     if let Some(i) = w.pick(m) {
                         match first {
@@ -574,7 +666,7 @@ async fn main() {
 
         // simulate
         if !paused {
-            acc += get_frame_time().min(0.05) * if slow { 0.2 } else { 1.0 };
+            acc += dt * if slow { 0.2 } else { 1.0 };
             let mut n = 0;
             while acc >= H && n < 10 { w.step(H); acc -= H; n += 1; }
             if n == 10 { acc = 0.0; }
@@ -584,9 +676,21 @@ async fn main() {
             }
         }
 
+        // particles
+        for p in parts.iter_mut() {
+            p.p += p.v * dt;
+            p.v.y += 300.0 * dt;
+            p.life -= dt;
+        }
+        parts.retain(|p| p.life > 0.0);
+
         // draw
         clear_background(Color::from_rgba(18, 20, 28, 255));
         draw_world(&w, vectors);
+        for p in parts.iter() {
+            draw_circle(p.p.x, p.p.y, 3.0, Color::new(p.col.r, p.col.g, p.col.b, p.life.min(1.0)));
+        }
+        draw_circle(30.0, w.h - 30.0, 10.0, DARKGRAY);
         if let Some((_, pa)) = first { draw_line(pa.x, pa.y, mx, my, 1.5, YELLOW); }
         if let Some((i, lp)) = w.grab {
             let p = w.bodies[i].world(lp);
@@ -600,17 +704,22 @@ async fn main() {
                 for k in 0..4 { draw_line(c[k].x, c[k].y, c[(k + 1) % 4].x, c[(k + 1) % 4].y, 1.5, WHITE); }
             }
             Tool::Blast => draw_circle_lines(mx, my, 280.0, 1.0, Color::new(1.0, 0.5, 0.2, 0.5)),
+            Tool::Delete => draw_circle_lines(mx, my, 12.0, 2.0, RED),
             _ => {}
+        }
+        if pull != 0.0 {
+            draw_circle_lines(mx, my, 40.0, 2.0, if pull > 0.0 { SKYBLUE } else { PINK });
         }
 
         let (ke, pe, el, p) = w.energy();
-        let names = ["Drag", "Circle", "Box", "Spring", "Rod", "Static plank", "Blast"];
-        let ti = [Tool::Drag, Tool::Circle, Tool::Box, Tool::Spring, Tool::Rod, Tool::Plank, Tool::Blast].iter().position(|t| *t == tool).unwrap();
+        let names = ["Drag", "Circle", "Box", "Spring", "Rod", "Static plank", "Blast", "Delete"];
+        let ti = [Tool::Drag, Tool::Circle, Tool::Box, Tool::Spring, Tool::Rod, Tool::Plank, Tool::Blast, Tool::Delete].iter().position(|t| *t == tool).unwrap();
         let gname = ["down", "up", "zero-g", "moon"][gmode];
         let lines = [
-            format!("Tool: {}   (1 Drag 2 Circle 3 Box 4 Spring 5 Rod 6 Plank 7 Blast)", names[ti]),
-            "Right-click: delete | Wheel: size | Q/E: rotate | Space: pause | T: slow-mo | V: velocity arrows".to_string(),
-            "G: gravity | W: wind | C: clear | P: pyramid | H: chain | N: Newton's cradle | D: double pendulum".to_string(),
+            format!("Tool: {}   (1 Drag 2 Circle 3 Box 4 Spring 5 Rod 6 Plank 7 Blast 8 Delete)", names[ti]),
+            "Right-click: CANNON | Backspace: delete under mouse | Wheel: size | Q/E: rotate | Space: pause | T: slow-mo | V: arrows".to_string(),
+            "G: gravity | W: wind | C: clear | P: pyramid | U: tower | H: chain | N: cradle | D: double pendulum".to_string(),
+            format!("R: rain | F: fountain ({}) | hold M: magnet | hold K: repel", if fountain { "ON" } else { "off" }),
             format!("Gravity: {}   Wind: {:.0}   Bodies: {}   FPS: {}", gname, w.wind, w.bodies.len() - 4, get_fps()),
             format!("Kinetic: {:.0}  Potential: {:.0}  Elastic: {:.0}  Total: {:.0}  |Momentum|: {:.0}", ke, pe, el, ke + pe + el, p.length()),
         ];
