@@ -776,7 +776,7 @@ async fn main() {
                 v1 = n1; v2 = n2;
             }
             count += 1;
-            events += 1;
+            events += 1; 
         }
         let done = v1 >= 0.0 && v2 >= v1;
 
