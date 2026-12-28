@@ -544,6 +544,14 @@ async fn main() {
         w.mouse = m;
         let dt = get_frame_time().min(0.05);
 
+        // Pi mode (I): runs until Esc, then the sandbox continues
+        if is_key_pressed(KeyCode::I) {
+            pi_mode().await;
+            w.grab = None;
+            next_frame().await;
+            continue;
+        }
+
         // keys
         let keys = [
             (KeyCode::Key1, Tool::Drag), (KeyCode::Key2, Tool::Circle), (KeyCode::Key3, Tool::Box),
@@ -554,8 +562,6 @@ async fn main() {
         if is_key_pressed(KeyCode::Space) { paused = !paused; }
         if is_key_pressed(KeyCode::T) { slow = !slow; }
         if is_key_pressed(KeyCode::V) { vectors = !vectors; }
-        if is_key_pressed(KeyCode::I) { pi_mode().await; }
-
         if is_key_pressed(KeyCode::C) { w.reset(); first = None; }
         if is_key_pressed(KeyCode::Q) { spawn_angle -= 0.2; }
         if is_key_pressed(KeyCode::E) { spawn_angle += 0.2; }
@@ -722,6 +728,7 @@ async fn main() {
             "Right-click: CANNON | Backspace: delete under mouse | Wheel: size | Q/E: rotate | Space: pause | T: slow-mo | V: arrows".to_string(),
             "G: gravity | W: wind | C: clear | P: pyramid | U: tower | H: chain | N: cradle | D: double pendulum".to_string(),
             format!("R: rain | F: fountain ({}) | hold M: magnet | hold K: repel", if fountain { "ON" } else { "off" }),
+            "I: PI MODE (collision counter that computes pi)".to_string(),
             format!("Gravity: {}   Wind: {:.0}   Bodies: {}   FPS: {}", gname, w.wind, w.bodies.len() - 4, get_fps()),
             format!("Kinetic: {:.0}  Potential: {:.0}  Elastic: {:.0}  Total: {:.0}  |Momentum|: {:.0}", ke, pe, el, ke + pe + el, p.length()),
         ];
@@ -730,20 +737,31 @@ async fn main() {
         }
         next_frame().await;
     }
-    async fn pi_mode() {
+}
+
+async fn pi_mode() {
     let mut d: u32 = 3;
     let wall = 80.0_f32;
     let w1 = 40.0_f64;
-    let mut x1 = 0.0_f64; let mut v1 = 0.0_f64;
-    let mut x2 = 0.0_f64; let mut v2 = 0.0_f64;
-    let mut m2 = 1.0_f64; let mut w2 = 60.0_f64;
+    let mut x1 = 0.0_f64;
+    let mut v1 = 0.0_f64;
+    let mut x2 = 0.0_f64;
+    let mut v2 = 0.0_f64;
+    let mut m2 = 1.0_f64;
+    let mut w2 = 60.0_f64;
     let mut count: u64 = 0;
     let mut reset = true;
 
+    // wait one frame so the key press that opened this mode is not reused
+    next_frame().await;
+
     loop {
-        if is_key_pressed(KeyCode::Escape) { return; }
+        if is_key_pressed(KeyCode::Escape) {
+            next_frame().await;
+            return;
+        }
         if is_key_pressed(KeyCode::Up) { d = (d + 1).min(6); reset = true; }
-        if is_key_pressed(KeyCode::Down) { d = (d.max(2)) - 1; reset = true; }
+        if is_key_pressed(KeyCode::Down) { d = d.max(2) - 1; reset = true; }
         if is_key_pressed(KeyCode::Space) { reset = true; }
         if reset {
             reset = false;
@@ -764,10 +782,12 @@ async fn main() {
             let t_blk = if closing > 0.0 { (gap / closing).max(0.0) } else { f64::MAX };
             let t = t_wall.min(t_blk);
             if t > remaining {
-                x1 += v1 * remaining; x2 += v2 * remaining;
+                x1 += v1 * remaining;
+                x2 += v2 * remaining;
                 break;
             }
-            x1 += v1 * t; x2 += v2 * t;
+            x1 += v1 * t;
+            x2 += v2 * t;
             remaining -= t;
             if t_wall <= t_blk {
                 v1 = -v1;
@@ -775,10 +795,11 @@ async fn main() {
             } else {
                 let n1 = ((1.0 - m2) * v1 + 2.0 * m2 * v2) / (1.0 + m2);
                 let n2 = ((m2 - 1.0) * v2 + 2.0 * v1) / (1.0 + m2);
-                v1 = n1; v2 = n2;
+                v1 = n1;
+                v2 = n2;
             }
             count += 1;
-            events += 1; 
+            events += 1;
         }
         let done = v1 >= 0.0 && v2 >= v1;
 
@@ -801,6 +822,4 @@ async fn main() {
         draw_text("Up/Down: digits | Space: restart | Esc: back", 20.0, screen_height() - 20.0, 22.0, GRAY);
         next_frame().await;
     }
-}
-
 }
