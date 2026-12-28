@@ -554,6 +554,8 @@ async fn main() {
         if is_key_pressed(KeyCode::Space) { paused = !paused; }
         if is_key_pressed(KeyCode::T) { slow = !slow; }
         if is_key_pressed(KeyCode::V) { vectors = !vectors; }
+        if is_key_pressed(KeyCode::I) { pi_mode().await; }
+
         if is_key_pressed(KeyCode::C) { w.reset(); first = None; }
         if is_key_pressed(KeyCode::Q) { spawn_angle -= 0.2; }
         if is_key_pressed(KeyCode::E) { spawn_angle += 0.2; }
